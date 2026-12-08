@@ -44,11 +44,12 @@ UNITS = {
     "one": r"\bunits?\s*[:=]\s*(?:dollars|ones|units)\b|단위\s*[:：]\s*원(?:\s|\)|$)",
 }
 DURATIONS = {
-    3: r"\b(?:three|3) months?\b|\bquarter(?:ly)?\b|\bq[1-4]\b|3\s*개월|분기",
+    3: r"\b(?:three|3) months?\b|3\s*개월",
     6: r"\b(?:six|6) months?\b|6\s*개월|반기",
     9: r"\b(?:nine|9) months?\b|9\s*개월",
     12: r"\b(?:twelve|12) months?\b|\b(?:fiscal year|year ended|annual)\b|12\s*개월|연간",
 }
+QUARTER = r"\bquarter(?:ly)?\b|\bq[1-4]\b|분기"
 
 
 def _label(value):
@@ -101,6 +102,8 @@ def _verify_sheet(sheet, claim, expected, region):
         if left <= span.min_col <= col <= span.max_col and top <= span.min_row < row:
             anchors[span.min_row] = sheet.cell(span.min_row, span.min_col)
     years, periods, units = set(), set(), set()
+    explicit_periods, quarter_ends = set(), set()
+    cumulative = False
     year_headers = []
     section = None
     for ri in range(top, row):
@@ -117,7 +120,12 @@ def _verify_sheet(sheet, claim, expected, region):
                 continue
             text = _label(header.value)
             matches = {n for n, pattern in DURATIONS.items() if re.search(pattern, text)}
-            if matches:
+            explicit_periods.update(matches)
+            quarter_ends.update(int(m[1]) * 3 for m in re.finditer(r"(?<!\d)([1-4])\s*분기", text))
+            if re.search(QUARTER, text):
+                matches.add(3)
+            cumulative = cumulative or "누적" in text
+            if matches or "누적" in text:
                 periods.update(matches)
                 evidence[header.coordinate] = header.value
             break
@@ -135,6 +143,10 @@ def _verify_sheet(sheet, claim, expected, region):
             if not any(c.value is not None for c in cells[1:]):
                 section = first
 
+    if cumulative:
+        # A quarter names the YTD endpoint, not a three-month duration. Keep
+        # explicit month counts too, so conflicting evidence stays ambiguous.
+        periods = explicit_periods | quarter_ends
     if len(set(year_headers)) > 1:
         return Result("insufficient", ["Multiple year headers; specify one table region"], evidence)
 
